@@ -1,9 +1,10 @@
 const express = require('express');
 const aiRoutes = require('./routes/ai.routes'); //importing the routes for AI
+const cors = require('cors');
 
 const app = express() //creating an instance of express
 
-
+app.use(cors());
 app.use(express.json()); //middleware to parse JSON request bodies
 
 app.get('/', (req, res) => { //creating a route for the root path
