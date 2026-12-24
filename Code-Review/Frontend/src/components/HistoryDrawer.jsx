@@ -1,8 +1,24 @@
+function formatTimestamp(isoString) {
+  if (!isoString) return ''
+  try {
+    return new Date(isoString).toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  } catch {
+    return ''
+  }
+}
+
 export default function HistoryDrawer({
   isOpen,
   history,
+  isBusy,
   onClose,
   onSelect,
+  onDeleteOne,
   onClear,
 }) {
   if (!isOpen) return null
@@ -12,12 +28,12 @@ export default function HistoryDrawer({
       <aside
         className="history-drawer"
         onClick={(e) => e.stopPropagation()}
-        aria-label="Recent audit history"
+        aria-label="MongoDB audit history"
       >
         <div className="drawer-header">
           <div>
-            <span className="eyebrow-tag">LOCAL SESSION LOG</span>
-            <h2>Recent Code Audits</h2>
+            <span className="eyebrow-tag">MONGODB // REVIEWS COLLECTION</span>
+            <h2>Saved Code Audits</h2>
           </div>
           <div className="drawer-header-actions">
             {history.length > 0 && (
@@ -25,8 +41,9 @@ export default function HistoryDrawer({
                 type="button"
                 className="ghost-btn danger-text"
                 onClick={onClear}
+                disabled={isBusy}
               >
-                Clear all
+                Clear DB
               </button>
             )}
             <button type="button" className="ghost-btn" onClick={onClose}>
@@ -37,33 +54,66 @@ export default function HistoryDrawer({
 
         {history.length === 0 ? (
           <div className="drawer-empty">
-            <p>No saved audits yet.</p>
+            <p>No reviews stored in MongoDB for your account yet.</p>
             <span>
-              Run your first review and it will be indexed here automatically
-              for quick comparison.
+              Every audit you run is automatically persisted to MongoDB and tied
+              to your user profile.
             </span>
           </div>
         ) : (
           <ul className="history-list">
-            {history.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  className="history-card"
-                  onClick={() => {
-                    onSelect(item)
-                    onClose()
-                  }}
-                >
-                  <div className="history-card-meta">
-                    <span className="lang-pill">{item.language}</span>
-                    <span>{item.durationSec}s</span>
-                    <span>{item.timestamp}</span>
+            {history.map((item) => {
+              const id = item._id || item.id
+              const durationSec = item.durationMs
+                ? (item.durationMs / 1000).toFixed(1)
+                : '—'
+              return (
+                <li key={id} className="history-row">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    className="history-card"
+                    onClick={() => {
+                      onSelect(item)
+                      onClose()
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        onSelect(item)
+                        onClose()
+                      }
+                    }}
+                  >
+                    <div className="history-card-top">
+                      <div className="history-card-meta">
+                        <span className="lang-pill">{item.language}</span>
+                        <span>{durationSec}s</span>
+                        <span>{formatTimestamp(item.createdAt)}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="history-delete-btn"
+                        title="Delete from MongoDB"
+                        disabled={isBusy}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onDeleteOne(id)
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                    {item.title && (
+                      <div className="history-title">{item.title}</div>
+                    )}
+                    <pre className="history-snippet">
+                      {String(item.code || '').slice(0, 180)}
+                    </pre>
                   </div>
-                  <pre className="history-snippet">{item.preview}</pre>
-                </button>
-              </li>
-            ))}
+                </li>
+              )
+            })}
           </ul>
         )}
       </aside>

@@ -1,15 +1,47 @@
 const express = require('express');
-const aiRoutes = require('./routes/ai.routes'); //importing the routes for AI
 const cors = require('cors');
+const cookieParser = require('cookie-parser');
+const mongoose = require('mongoose');
 
-const app = express() //creating an instance of express
+const authRoutes = require('./routes/auth.routes');
+const aiRoutes = require('./routes/ai.routes');
+const { notFoundHandler, errorHandler } = require('./middlewares/error.middleware');
 
-app.use(cors());
-app.use(express.json()); //middleware to parse JSON request bodies
+const app = express();
 
-app.get('/', (req, res) => { //creating a route for the root path
-    res.send('Hello World!'); //sending a response to the client
-})
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow Vite frontend origins and local tools like Postman (no origin header)
+      callback(null, true);
+    },
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
 
-app.use('/ai', aiRoutes); //using the AI routes for any requests to /ai
-module.exports = app; //exporting the instance of express to be used in other files
+function healthPayload() {
+  const dbReady = mongoose.connection.readyState === 1;
+  return {
+    status: 'ok',
+    service: 'verdict-code-review-api',
+    database: dbReady ? 'connected' : 'disconnected',
+  };
+}
+
+app.get('/', (req, res) => {
+  res.status(200).json(healthPayload());
+});
+
+app.get('/health', (req, res) => {
+  res.status(200).json(healthPayload());
+});
+
+app.use('/auth', authRoutes);
+app.use('/ai', aiRoutes);
+
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+module.exports = app;

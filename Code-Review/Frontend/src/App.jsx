@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import prism from 'prismjs'
 import 'prismjs/themes/prism-tomorrow.css'
 import 'prismjs/components/prism-typescript'
@@ -10,24 +10,27 @@ import 'highlight.js/styles/github-dark.css'
 import Editor from 'react-simple-code-editor'
 
 import { LANGUAGES, CODE_PRESETS } from './constants/presets'
-import { requestCodeReview, checkBackendHealth } from './services/reviewApi'
+import {
+  fetchCurrentUser,
+  logoutUser,
+  saveUserWorkspace,
+  requestCodeReview,
+  fetchUserReviews,
+  deleteUserReview,
+  clearUserReviews,
+  checkBackendHealth,
+} from './services/reviewApi'
+import AuthScreen from './components/AuthScreen'
 import MarkdownViewer from './components/MarkdownViewer'
 import HistoryDrawer from './components/HistoryDrawer'
 import './App.css'
 
 const CodeEditor = Editor.default || Editor
-const HISTORY_STORAGE_KEY = 'verdict_audit_history_v1'
-
-function loadSavedHistory() {
-  try {
-    const raw = localStorage.getItem(HISTORY_STORAGE_KEY)
-    return raw ? JSON.parse(raw) : []
-  } catch {
-    return []
-  }
-}
 
 export default function App() {
+  const [user, setUser] = useState(null)
+  const [authBooting, setAuthBooting] = useState(true)
+
   const [language, setLanguage] = useState(CODE_PRESETS[0].language)
   const [activePresetId, setActivePresetId] = useState(CODE_PRESETS[0].id)
   const [code, setCode] = useState(CODE_PRESETS[0].code)
@@ -38,26 +41,81 @@ export default function App() {
   const [elapsedMs, setElapsedMs] = useState(0)
   const [lastDurationSec, setLastDurationSec] = useState(null)
 
-  const [apiOnline, setApiOnline] = useState(null)
+  const [health, setHealth] = useState({ apiOnline: null, dbConnected: false })
   const [copiedCode, setCopiedCode] = useState(false)
   const [copiedReview, setCopiedReview] = useState(false)
-  const [history, setHistory] = useState(loadSavedHistory)
+
+  const [history, setHistory] = useState([])
+  const [historyBusy, setHistoryBusy] = useState(false)
   const [isHistoryOpen, setIsHistoryOpen] = useState(false)
 
+  const workspaceReadyRef = useRef(false)
+
   const refreshHealth = useCallback(async () => {
-    const ok = await checkBackendHealth()
-    setApiOnline(ok)
+    const status = await checkBackendHealth()
+    setHealth(status)
+  }, [])
+
+  const applyAuthenticatedUser = useCallback(async (authenticatedUser) => {
+    setUser(authenticatedUser)
+
+    const savedCode = authenticatedUser?.lastWorkspace?.code
+    const savedLang = authenticatedUser?.lastWorkspace?.language
+
+    if (savedCode && savedCode.trim()) {
+      setCode(savedCode)
+      setLanguage(savedLang || 'javascript')
+      setActivePresetId('')
+    } else {
+      setCode(CODE_PRESETS[0].code)
+      setLanguage(CODE_PRESETS[0].language)
+      setActivePresetId(CODE_PRESETS[0].id)
+    }
+
+    workspaceReadyRef.current = true
+
+    try {
+      const reviews = await fetchUserReviews()
+      setHistory(reviews)
+    } catch {
+      setHistory([])
+    }
   }, [])
 
   useEffect(() => {
     let cancelled = false
-    checkBackendHealth().then((ok) => {
-      if (!cancelled) setApiOnline(ok)
-    })
+
+    async function bootstrapSession() {
+      const [healthStatus, currentUser] = await Promise.all([
+        checkBackendHealth(),
+        fetchCurrentUser().catch(() => null),
+      ])
+
+      if (cancelled) return
+      setHealth(healthStatus)
+
+      if (currentUser) {
+        await applyAuthenticatedUser(currentUser)
+      }
+      if (!cancelled) {
+        setAuthBooting(false)
+      }
+    }
+
+    bootstrapSession()
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [applyAuthenticatedUser])
+
+  // Persist active draft workspace directly to MongoDB (debounced, zero localStorage)
+  useEffect(() => {
+    if (!user || !workspaceReadyRef.current) return undefined
+    const timer = setTimeout(() => {
+      saveUserWorkspace({ language, code })
+    }, 900)
+    return () => clearTimeout(timer)
+  }, [user, language, code])
 
   useEffect(() => {
     if (!isLoading) return undefined
@@ -74,10 +132,28 @@ export default function App() {
     [language]
   )
 
+  const handleSignOut = useCallback(async () => {
+    try {
+      await logoutUser()
+    } catch {
+      // Clear client state even if server unreachable
+    }
+    workspaceReadyRef.current = false
+    setUser(null)
+    setHistory([])
+    setReview('')
+    setError('')
+    setLastDurationSec(null)
+    setIsHistoryOpen(false)
+  }, [])
+
   const runReview = useCallback(async () => {
+    if (!user) return
     const trimmed = code.trim()
     if (!trimmed) {
-      setError('Source buffer is empty. Paste or write a code snippet before running an audit.')
+      setError(
+        'Source buffer is empty. Paste or write a code snippet before running an audit.'
+      )
       return
     }
     if (isLoading) return
@@ -88,44 +164,33 @@ export default function App() {
     const startedAt = performance.now()
 
     try {
-      const resultText = await requestCodeReview(code)
+      const { text, reviewDoc } = await requestCodeReview({ code, language })
       const durationSec = ((performance.now() - startedAt) / 1000).toFixed(1)
 
-      setReview(resultText)
+      setReview(text)
       setLastDurationSec(durationSec)
-      setApiOnline(true)
+      setHealth({ apiOnline: true, dbConnected: true })
 
-      const entry = {
-        id: `${Date.now()}`,
-        language,
-        code,
-        review: resultText,
-        durationSec,
-        preview: trimmed.slice(0, 180),
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
+      if (reviewDoc) {
+        setHistory((prev) => [reviewDoc, ...prev])
+      } else {
+        const refreshed = await fetchUserReviews()
+        setHistory(refreshed)
       }
-
-      setHistory((prev) => {
-        const updated = [entry, ...prev].slice(0, 15)
-        try {
-          localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(updated))
-        } catch {
-          // Ignore storage quota errors
-        }
-        return updated
-      })
     } catch (err) {
+      if (err.status === 401) {
+        await handleSignOut()
+        return
+      }
       setError(err.message || 'Unexpected error while requesting code review.')
       refreshHealth()
     } finally {
       setIsLoading(false)
     }
-  }, [code, isLoading, language, refreshHealth])
+  }, [user, code, isLoading, language, handleSignOut, refreshHealth])
 
   useEffect(() => {
+    if (!user) return undefined
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault()
@@ -134,7 +199,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [runReview])
+  }, [user, runReview])
 
   const handleSelectPreset = (preset) => {
     setActivePresetId(preset.id)
@@ -164,12 +229,27 @@ export default function App() {
     }
   }
 
-  const handleClearHistory = () => {
-    setHistory([])
+  const handleDeleteOneHistory = async (reviewId) => {
+    setHistoryBusy(true)
     try {
-      localStorage.removeItem(HISTORY_STORAGE_KEY)
-    } catch {
-      // Ignore
+      await deleteUserReview(reviewId)
+      setHistory((prev) => prev.filter((r) => (r._id || r.id) !== reviewId))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setHistoryBusy(false)
+    }
+  }
+
+  const handleClearHistory = async () => {
+    setHistoryBusy(true)
+    try {
+      await clearUserReviews()
+      setHistory([])
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setHistoryBusy(false)
     }
   }
 
@@ -178,7 +258,35 @@ export default function App() {
     return prism.highlight(input, grammar, language)
   }
 
+  if (authBooting) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <span className="brand-mark" aria-hidden="true" />
+          <div>
+            <div className="brand-title">Verdict</div>
+            <div className="brand-sub">SYNCING SESSION WITH MONGODB...</div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        health={health}
+        onRefreshHealth={refreshHealth}
+        onAuthenticated={async (authenticatedUser) => {
+          setHealth({ apiOnline: true, dbConnected: true })
+          await applyAuthenticatedUser(authenticatedUser)
+        }}
+      />
+    )
+  }
+
   const liveSeconds = (elapsedMs / 1000).toFixed(1)
+  const isHealthy = health.apiOnline && health.dbConnected
 
   return (
     <div className="workbench-shell">
@@ -187,7 +295,7 @@ export default function App() {
           <span className="brand-mark" aria-hidden="true" />
           <div>
             <div className="brand-title">Verdict</div>
-            <div className="brand-sub">SYS // AI CODE AUDIT WORKBENCH</div>
+            <div className="brand-sub">SYS // MONGODB CODE AUDIT WORKBENCH</div>
           </div>
         </div>
 
@@ -209,22 +317,22 @@ export default function App() {
           <button
             type="button"
             className={`health-badge ${
-              apiOnline === true
+              isHealthy
                 ? 'is-online'
-                : apiOnline === false
+                : health.apiOnline === false
                   ? 'is-offline'
                   : ''
             }`}
             onClick={refreshHealth}
-            title="Click to re-check Express backend connection on port 3000"
+            title="Click to re-check Express API and MongoDB status"
           >
             <span className="status-dot" />
             <span>
-              {apiOnline === true
-                ? 'API: ONLINE'
-                : apiOnline === false
-                  ? 'API: OFFLINE'
-                  : 'API: CHECKING'}
+              {isHealthy
+                ? 'API + DB: ONLINE'
+                : health.apiOnline
+                  ? 'DB: DISCONNECTED'
+                  : 'API: OFFLINE'}
             </span>
           </button>
 
@@ -233,10 +341,25 @@ export default function App() {
             className="ghost-btn"
             onClick={() => setIsHistoryOpen(true)}
           >
-            History
+            DB History
             {history.length > 0 && (
               <span className="count-pill">{history.length}</span>
             )}
+          </button>
+
+          <div className="user-badge" title={user.email}>
+            <span className="user-avatar" aria-hidden="true">
+              {user.name?.charAt(0)?.toUpperCase() || 'U'}
+            </span>
+            <span className="user-name">{user.name}</span>
+          </div>
+
+          <button
+            type="button"
+            className="ghost-btn danger-text"
+            onClick={handleSignOut}
+          >
+            Sign Out
           </button>
         </div>
       </header>
@@ -306,7 +429,7 @@ export default function App() {
                 padding={16}
                 className="code-editor-instance"
                 textareaId="source-code-textarea"
-                placeholder="// Paste or write code here for architectural, security, and bug analysis..."
+                placeholder="// Paste or write code here. Drafts and reviews auto-persist to MongoDB..."
               />
             </div>
           </div>
@@ -352,7 +475,7 @@ export default function App() {
                 {isLoading
                   ? `ANALYZING (${liveSeconds}s)`
                   : review
-                    ? `COMPLETED${lastDurationSec ? ` · ${lastDurationSec}s` : ''}`
+                    ? `SAVED TO MONGODB${lastDurationSec ? ` · ${lastDurationSec}s` : ''}`
                     : 'STANDBY'}
               </span>
             </div>
@@ -397,7 +520,7 @@ export default function App() {
             {isLoading ? (
               <div className="scan-state" aria-live="polite">
                 <div className="scan-header">
-                  <span>INSPECTING AST, LOGIC FLOW & SECURITY SURFACE...</span>
+                  <span>INSPECTING AST, LOGIC FLOW & PERSISTING TO MONGODB...</span>
                   <span>{liveSeconds}s</span>
                 </div>
                 <div className="scan-bar-track">
@@ -418,13 +541,15 @@ export default function App() {
               !error && (
                 <div className="empty-schematic">
                   <div>
-                    <span className="eyebrow-tag">DIAGNOSTIC READY</span>
-                    <h1>Precision Code Review & Refactoring</h1>
+                    <span className="eyebrow-tag">
+                      WELCOME, {user.name.toUpperCase()}
+                    </span>
+                    <h1>Precision Code Review & MongoDB Audit Trail</h1>
                   </div>
                   <p className="empty-lead">
                     Submit a function, API handler, query, or component in the
-                    source buffer. Verdict analyzes failure modes and returns
-                    production-ready fixes.
+                    source buffer. Every audit report and active draft is saved
+                    directly to your MongoDB account.
                   </p>
                   <div className="inspection-matrix">
                     <div className="matrix-card">
@@ -452,11 +577,11 @@ export default function App() {
                       </p>
                     </div>
                     <div className="matrix-card">
-                      <span className="matrix-num">04 // CRAFT</span>
-                      <strong>Clean Refactored Code</strong>
+                      <span className="matrix-num">04 // PERSISTENCE</span>
+                      <strong>MongoDB Audit Archive</strong>
                       <p>
-                        Delivers copy-ready replacements following SOLID and DRY
-                        conventions.
+                        Reload or delete previous audits anytime from DB History
+                        in the top bar.
                       </p>
                     </div>
                   </div>
@@ -470,15 +595,19 @@ export default function App() {
       <HistoryDrawer
         isOpen={isHistoryOpen}
         history={history}
+        isBusy={historyBusy}
         onClose={() => setIsHistoryOpen(false)}
         onSelect={(item) => {
-          setLanguage(item.language)
-          setCode(item.code)
-          setReview(item.review)
-          setLastDurationSec(item.durationSec)
+          setLanguage(item.language || 'javascript')
+          setCode(item.code || '')
+          setReview(item.review || '')
+          setLastDurationSec(
+            item.durationMs ? (item.durationMs / 1000).toFixed(1) : null
+          )
           setActivePresetId('')
           setError('')
         }}
+        onDeleteOne={handleDeleteOneHistory}
         onClear={handleClearHistory}
       />
     </div>
