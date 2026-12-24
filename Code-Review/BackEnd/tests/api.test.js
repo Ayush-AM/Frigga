@@ -241,4 +241,72 @@ describe('Verdict MERN Backend — API & MongoDB Integration Suite', () => {
     });
     assert.equal(meAfterLogout.status, 401);
   });
+
+  it('DELETE /ai/reviews clears multiple saved reviews and returns deletedCount', async () => {
+    // Re-authenticate after prior logout invalidated the cookie
+    const loginRes = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: testEmail,
+        password: testPassword,
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    sessionCookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+    // Create multiple reviews for the user
+    await Promise.all([
+      Review.create({
+        user: createdUserId,
+        title: 'function sum(a, b)',
+        language: 'javascript',
+        code: 'function sum(a, b) { return a + b; }',
+        review: '### Review\n- Clean pure function.',
+        durationMs: 940,
+      }),
+      Review.create({
+        user: createdUserId,
+        title: 'function calc(c, d)',
+        language: 'python',
+        code: 'def calc(c, d):\n    return c + d',
+        review: '### Review\n- Simple calc.',
+        durationMs: 500,
+      }),
+      Review.create({
+        user: createdUserId,
+        title: 'function max(e, f)',
+        language: 'go',
+        code: 'func max(e, f) int { if e > f { return e } return f }',
+        review: '### Review\n- Max function.',
+        durationMs: 300,
+      }),
+    ]);
+
+    // Verify all three are listed
+    const listRes = await fetch(`${baseUrl}/ai/reviews`, {
+      headers: { Cookie: sessionCookie },
+    });
+    const listBody = await listRes.json();
+    assert.equal(listRes.status, 200);
+    assert.equal(listBody.reviews.length, 3);
+
+    // Delete all reviews
+    const delRes = await fetch(`${baseUrl}/ai/reviews`, {
+      method: 'DELETE',
+      headers: { Cookie: sessionCookie },
+    });
+    const delBody = await delRes.json();
+    assert.equal(delRes.status, 200);
+    assert.equal(delBody.deletedCount, 3);
+    assert.equal(delBody.message, 'All saved reviews cleared from MongoDB.');
+
+    // Confirm empty after deletion
+    const afterListRes = await fetch(`${baseUrl}/ai/reviews`, {
+      headers: { Cookie: sessionCookie },
+    });
+    const afterListBody = await afterListRes.json();
+    assert.equal(afterListRes.status, 200);
+    assert.equal(afterListBody.reviews.length, 0);
+  });
 });

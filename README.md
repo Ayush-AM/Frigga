@@ -31,7 +31,7 @@ Developers frequently merge subtle async bugs, unhandled promise rejections, inj
    - Custom Markdown renderer wraps every refactored code block with a language header and one-click **Copy snippet** button.
 4. **100% MongoDB Persistence (Zero Browser `localStorage`)**
    - Active workspace drafts (`language` and `code`) debounce-sync directly to the user's MongoDB profile (`PATCH /auth/workspace`) and restore automatically across sessions.
-   - Completed audits persist to the `reviews` collection (`POST /ai/get-review`) and can be browsed, reloaded into the editor, deleted individually, or cleared in bulk from the **DB History** drawer.
+   - Completed audits persist to the `reviews` collection (`POST /ai/get-review`) and can be browsed, searched/filtered by title or language, reloaded into the editor, deleted individually, or cleared in bulk from the **DB History** drawer.
 5. **Live Service & Database Telemetry**
    - Real-time status badge querying `GET /health` to report both Express API availability and Mongoose connection state.
 
@@ -110,7 +110,7 @@ Frigga/
 │   │   │   ├── services/           # ai.service.js (Gemini system instruction & client)
 │   │   │   └── app.js              # Express app, CORS, health endpoints, error pipeline
 │   │   ├── tests/
-│   │   │   └── api.test.js         # 10 integration tests for Auth, Validation & MongoDB CRUD
+│   │   │   └── api.test.js         # 11 integration tests for Auth, Validation & MongoDB CRUD
 │   │   ├── .env.example            # Environment variable template
 │   │   ├── package.json
 │   │   └── server.js               # Entry point: connects MongoDB then binds HTTP server
@@ -198,7 +198,7 @@ Open `http://localhost:5173` in your browser, create an account, select a sample
 
 ### Run Automated Tests & Linting
 ```bash
-# Run the 10 Backend API + MongoDB integration tests
+# Run the 11 Backend API + MongoDB integration tests
 cd Code-Review/BackEnd
 npm test
 
@@ -212,29 +212,35 @@ npm run build
 
 ## AI Development Experience — Using Code0 (`frigga.code0`)
 
-During development, the **[Code0 VS Code Extension](https://marketplace.visualstudio.com/items?itemName=frigga.code0)** (`frigga.code0`) was used inside Visual Studio Code as a local-first codebase intelligence, agent workspace, and visual Git layer across `Code-Review/BackEnd` and `Code-Review/Frontend`.
+During development, the **[Code0 (CodeZero) VS Code Extension](https://marketplace.visualstudio.com/items?itemName=frigga.code0)** (`frigga.code0`) was used inside Visual Studio Code as a local-first codebase intelligence graph, agent workspace (`Code-Zero` lead agent), and visual Git client across `Code-Review/BackEnd` and `Code-Review/Frontend`.
+
+### CodeZero Dependency Graph (`22 nodes · 26 edges`)
+![CodeZero Code Graph](./docs/screenshots/04-code0-graph.jpg)
+
+### CodeZero Agent Chat & Automated Test Verification (`11/11 Passing`)
+![CodeZero Chat and Test Suite](./docs/screenshots/05-code0-chat-and-tests.jpg)
 
 ### Documented Activities with Code0
 
-1. **Cross-Folder Architecture & Data-Flow Mapping (`Frontend` ↔ `BackEnd`)**
-   - **How Code0 helped:** Used Code0's workspace code-graph indexing in VS Code to trace payload contracts between `Frontend/src/services/reviewApi.js` and `BackEnd/src/controllers/ai.controller.js` + `auth.controller.js`, ensuring response shapes (`{ response, review }` and `{ user }`) stayed consistent across client and server modules.
-   - **What I independently verified:** Verified every Axios call in `reviewApi.js` (`withCredentials: true`, status code handling for `401`/`409`/`400`) against Express route handlers and tested cookie transmission across `localhost:5173` and `localhost:3000`.
-   - **Final outcome:** Eliminated a client-side `react-markdown` crash previously caused by passing raw `{ response }` objects instead of normalized Markdown strings.
+1. **Repository Indexing & Cross-Module Dependency Graph Analysis (`Graph` View)**
+   - **How Code0 helped:** Indexed the `Frigga` repository (`36` indexed entries, `22 nodes · 26 edges`) in CodeZero's **Graph** view, visually separating and mapping the **BackEnd** cluster (`server.js` → `db.js` / `app.js` → routes & middlewares → controllers → `user.model.js`, `session.model.js`, `review.model.js`, `ai.service.js`) alongside the **Frontend** cluster (`main.jsx` → `App.jsx` → `AuthScreen.jsx`, `HistoryDrawer.jsx`, `MarkdownViewer.jsx`, `presets.js`, `reviewApi.js`).
+   - **What I independently verified:** Checked every dependency arrow to confirm clean separation of concerns (controllers only talk to models/services, UI components only talk to the backend through `services/reviewApi.js`) with zero circular imports.
+   - **Final outcome:** Validated the layered MERN architecture visually before adding new features and tests.
 
-2. **MongoDB Schema & Session Revocation Verification (`User`, `Session`, `Review`)**
-   - **How Code0 helped:** Assisted in reviewing Mongoose schema indexes and designing dual JWT + MongoDB `Session` lookup middleware (`auth.middleware.js`) so logout revokes tokens server-side rather than relying on browser storage.
-   - **What I independently verified:** Inspected the MongoDB `frigga_code_review` collections directly (`mongosh`), verified the `expiresAt` TTL index on `sessions`, confirmed `passwordHash` is excluded by `select: false`, and confirmed zero `localStorage` calls exist in `Frontend/src`.
-   - **Final outcome:** Full user, session, draft-workspace, and review persistence backed strictly by MongoDB.
+2. **Component Development — MongoDB Audit History Search Filter (`Chat` View)**
+   - **How Code0 helped:** Used CodeZero's **Chat** (`Agent: Code-Zero`) with workspace context to add a real-time search input in `Code-Review/Frontend/src/components/HistoryDrawer.jsx` that filters saved MongoDB reviews case-insensitively by `title` or `language` using the existing `.field-input` design token styling from `App.css`. During its own self-review pass, CodeZero also caught and guarded potential `undefined` `title`/`language` fields and wrapped sibling JSX elements cleanly in a fragment.
+   - **What I independently verified:** Inspected the diff in `HistoryDrawer.jsx`, ran `npm run lint` (0 errors) and `npm run build` in `Code-Review/Frontend`, and tested live filtering inside the **DB History** drawer.
+   - **Final outcome:** Fast client-side search across saved MongoDB review records without introducing extra CSS bloat or runtime crashes on untitled snippets.
 
-3. **API Input Validation & Error-Handling Hardening**
-   - **How Code0 helped:** Identified edge cases in controller inputs (whitespace-only code submissions, short passwords, duplicate email key error `11000`, and malformed MongoDB `ObjectId` `CastError`s) and centralized them in `error.middleware.js`.
-   - **What I independently verified:** Tested invalid payloads via automated tests and Postman (`400 Bad Request`, `401 Unauthorized`, `404 Not Found`, `409 Conflict`) to confirm clean JSON `{ error }` responses with no unhandled promise crashes.
-   - **Final outcome:** Predictable HTTP status codes and actionable error banners in the React UI.
+3. **Integration Test Authoring & Session-State Debugging (`Chat` View + `node:test`)**
+   - **How Code0 helped:** Used CodeZero **Chat** to add an integration test in `Code-Review/BackEnd/tests/api.test.js` verifying `DELETE /ai/reviews` bulk-deletes multiple user review records in MongoDB and returns the exact `deletedCount`. When the initial test run exited with `401`, CodeZero traced the failure to the preceding logout test (`POST /auth/logout`), which had revoked `sessionCookie` in MongoDB's `sessions` collection, and added a clean re-authentication step (`POST /auth/login`) before seeding the 3 test documents.
+   - **What I independently verified:** Re-ran `npm test` independently in PowerShell (`Code-Review/BackEnd`), confirming all **11/11** integration tests pass (`fail 0`) and verifying that the `after()` teardown cleans up all temporary user, session, and review documents from MongoDB.
+   - **Final outcome:** Increased automated integration coverage across the full MongoDB `Review` and `Session` lifecycle while proving server-side session revocation works as designed.
 
-4. **Integration Test Suite & Pre-Push Visual Git Audit**
-   - **How Code0 helped:** Assisted in structuring end-to-end test assertions in `BackEnd/tests/api.test.js` using Node's native `node:test` runner and inspecting staged diffs in Code0's visual Git view inside VS Code before pushing.
-   - **What I independently verified:** Executed `npm test` (all 10 integration tests passing with automatic test-user cleanup in `after()`), ran `npm run lint` and `npm run build` on the frontend, and verified `.env` and `node_modules/` remained excluded from Git history.
-   - **Final outcome:** Clean, reproducible repository with automated verification covering registration, login, workspace sync, review CRUD, and session revocation.
+4. **Visual Commit History & Working-Tree Inspection (`Git Tree` View)**
+   - **How Code0 helped:** Used CodeZero's **Git Tree** tab to inspect commit history (`main` vs `origin/main`), review working-tree file diffs before staging, and verify no untracked secrets or build artifacts were included.
+   - **What I independently verified:** Cross-checked `git status` in PowerShell to ensure `Code-Review/BackEnd/.env` and `node_modules/` remained excluded before pushing to `origin/main`.
+   - **Final outcome:** Clean, well-structured commit history on the public GitHub repository.
 
 ---
 
